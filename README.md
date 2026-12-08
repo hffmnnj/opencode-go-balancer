@@ -159,9 +159,10 @@ plugin reactivation is not atomic.
 
 - Native initialization can depend on the globally active connection before
   request hooks run. A failure there can block a healthy pinned connection.
-- Managed sessions require HTTP. A WebSocket dispatch for a managed session is
-  rejected rather than silently bypassing its pin. Current Go routes use native
-  HTTP.
+- Managed sessions route WebSocket handshakes through the same pin: the
+  `experimental.ws.handshake` hook replaces the account headers with the
+  pinned connection's, exactly as the HTTP request hook does. A handshake
+  never falls back to the globally active connection.
 - Only explicit HTTP 429 responses are handled; errors inside an HTTP 200
   stream are not.
 - A reload between dispatch and response can lose that request's cooldown
@@ -241,5 +242,5 @@ ephemeral loopback HTTP servers and fake local tokens, never live credentials.
 
 Native verification has covered alternating saved connections, tool
 continuations, shared status across working directories, and an unchanged main
-host process. Forced live refresh failure, compaction, live WebSocket rejection,
-and live upstream 429 recovery were not exercised.
+host process. Forced live refresh failure, compaction, and live upstream 429
+recovery were not exercised.

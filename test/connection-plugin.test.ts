@@ -8,6 +8,7 @@ type HttpEvent = Parameters<Parameters<Plugin.Context["session"]["hook"]>[1]>[0]
 type RequestEvent = Extract<HttpEvent, { request: Request }>;
 type ResponseEvent = Extract<HttpEvent, { response: Response }>;
 type RetryEvent = Extract<HttpEvent, { decision: unknown }>;
+type HandshakeEvent = { sessionID: string; kind: string; agent: string; model: { providerID: string; id: string }; url: string; headers: Record<string, string> };
 type StatusResult = { cutoff: number; nextConnection: string; pinnedSessions: number; connectionID: string | null; cooldowns: Record<string, number> };
 
 async function fixture() {
@@ -16,6 +17,7 @@ async function fixture() {
   let request: ((event: RequestEvent) => void | Promise<void>) | undefined;
   let response: ((event: ResponseEvent) => void | Promise<void>) | undefined;
   let retry: ((event: RetryEvent) => void | Promise<void>) | undefined;
+  let handshake: ((event: HandshakeEvent) => void | Promise<void>) | undefined;
   let status: ((input: { sessionID?: string }) => Promise<unknown>) | undefined;
   const ctx = {
     options: { enabled: true },
@@ -41,6 +43,7 @@ async function fixture() {
         if (name === "http.request") request = handler as (event: RequestEvent) => void | Promise<void>;
         if (name === "http.response") response = handler as (event: ResponseEvent) => void | Promise<void>;
         if (name === "retry") retry = handler as (event: RetryEvent) => void | Promise<void>;
+        if (name === "experimental.ws.handshake") handshake = handler as (event: HandshakeEvent) => void | Promise<void>;
       },
     },
   };
@@ -49,7 +52,7 @@ async function fixture() {
   assert.ok(request);
   assert.ok(response);
   assert.ok(status);
-  return { hooks, call: request, respond: response, retry: async (event: RetryEvent) => { await retry?.(event); }, status };
+  return { hooks, call: request, respond: response, retry: async (event: RetryEvent) => { await retry?.(event); }, handshake: async (event: HandshakeEvent) => { await handshake?.(event); }, status };
 }
 
 function responseEvent(sessionID: string, statusCode: number, retryAfter?: string, providerID = "opencode-go") {
@@ -76,6 +79,28 @@ function retryEvent(sessionID: string, status: number, providerID = "opencode-go
     error: { type: "rate_limit", message: "upstream error", status }, attempt: 2,
     decision: { retry: true, delay: 120_000 } } as RetryEvent;
 }
+
+test("WebSocket handshake replaces account headers at the pin; historical and non-Go sessions are unchanged", async () => {
+  const f = await fixture();
+  const wsEvent = (sessionID: string, providerID = "opencode-go"): HandshakeEvent => ({
+    sessionID, kind: "primary", agent: "build", model: { providerID, id: "unchanged-model" },
+    url: "wss://opencode.ai/inference/go/openai/v1/responses",
+    headers: { authorization: "Bearer active-secondary", "x-opencode-org-id": "active-org", "x-other": "keep" },
+  });
+  const first = wsEvent("one");
+  await f.handshake(first);
+  assert.equal(first.headers.authorization, "Bearer access-d");
+  assert.equal(first.headers["x-opencode-org-id"], "org-d");
+  assert.equal(first.headers["x-other"], "keep");
+  const second = wsEvent("two");
+  await f.handshake(second);
+  assert.equal(second.headers.authorization, "Bearer access-s");
+  for (const e of [wsEvent("old"), wsEvent("three", "other-provider")]) {
+    await f.handshake(e);
+    assert.equal(e.headers.authorization, "Bearer active-secondary");
+    assert.equal(e.headers["x-opencode-org-id"], "active-org");
+  }
+});
 
 test("auxiliary-first, primary, continuation, title and compaction share one pin; native retries remain enabled", async () => {
   const f = await fixture();

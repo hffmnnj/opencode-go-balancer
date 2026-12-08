@@ -117,15 +117,17 @@ test("durable allocation must succeed before a secret is resolved", async () => 
   assert.deepEqual(f.resolved, []);
 });
 
-test("unsupported WebSocket cannot bypass a new pin or consume an allocation; historical sessions are unmanaged", async () => {
+test("WebSocket handshakes route through the pin; historical sessions stay unmanaged", async () => {
   const f = fixture();
   const router = createConnectionRouter(f.ctx, () => 100);
   await router.initialize();
-  await router.rejectUnsupportedWebSocket("old");
-  await assert.rejects(router.rejectUnsupportedWebSocket("new"), /requires native HTTP/);
+  const wsDestination = "wss://opencode.ai/inference/go/openai/v1/responses";
+  assert.equal(await router.handshakeHeaders("old", wsDestination), undefined);
   assert.deepEqual(f.resolved, []);
-  assert.equal((await router.headers("other", destination))?.get("authorization"), "Bearer token-default-id");
-  await assert.rejects(router.rejectUnsupportedWebSocket("other"), /requires native HTTP/);
+  assert.equal((await router.handshakeHeaders("new", wsDestination))?.get("authorization"), "Bearer token-default-id");
+  assert.equal((await router.handshakeHeaders("new", destination))?.get("authorization"), "Bearer token-default-id");
+  assert.equal((await router.handshakeHeaders("other", wsDestination))?.get("authorization"), "Bearer token-secondary-id");
+  await assert.rejects(router.handshakeHeaders("evil", "wss://evil.test/inference/go/openai/v1/responses"), /Unexpected OpenCode Go destination/);
 });
 
 test("unexpected Go destinations are rejected before reading or resolving credentials", async () => {
