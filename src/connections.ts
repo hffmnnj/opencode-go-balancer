@@ -82,7 +82,7 @@ function readState(value: unknown): State {
 
 export function assertGoDestination(input: string): void {
   const url = new URL(input);
-  if (url.origin !== "https://opencode.ai" || url.username || url.password || url.hash ||
+  if ((url.origin !== "https://opencode.ai" && url.origin !== "wss://opencode.ai") || url.username || url.password || url.hash ||
       !url.pathname.startsWith("/inference/go/")) throw new Error("Unexpected OpenCode Go destination");
 }
 
@@ -198,15 +198,12 @@ export function createConnectionRouter(ctx: RouterContext, now: () => number = D
       if (!Number.isSafeInteger(until)) return;
       await ctx.storage.set(stateKey, { ...saved, cooldowns: { ...saved.cooldowns, [connectionID]: until } });
     }),
-    rejectUnsupportedWebSocket: (sessionID: string) => exclusive(async () => {
-      const saved = await state();
-      if (!Object.hasOwn(saved.pins, sessionID)) {
-        const session = await ctx.session.get({ sessionID });
-        if (Number.isFinite(session.time.created) && session.time.created <= saved.cutoff) return;
-      }
-      // V2's HTTP hook does not intercept a WebSocket handshake. Never bypass a pin.
-      throw new Error("Pinned Go routing requires native HTTP transport");
-    }),
+    // A WebSocket handshake carries the same account headers as an HTTP
+    // request, so it routes through the same pin. Historical sessions
+    // return undefined and keep the headers the driver built for them.
+    async handshakeHeaders(sessionID: string, destination: string): Promise<Headers | undefined> {
+      return (await route(sessionID, destination))?.headers;
+    },
     async headers(sessionID: string, destination: string): Promise<Headers | undefined> {
       return (await route(sessionID, destination))?.headers;
     },

@@ -71,7 +71,16 @@ export default Plugin.define({
       await router.recordLimit(event.sessionID, event.request.url, event.response.headers.get("retry-after"), connectionID);
     }, { providerID: "opencode-go" });
     await ctx.session.hook("experimental.ws.handshake", async event => {
-      if (event.model.providerID === "opencode-go") await router.rejectUnsupportedWebSocket(event.sessionID);
+      if (event.model.providerID !== "opencode-go") return;
+      const headers = await router.handshakeHeaders(event.sessionID, event.url);
+      if (!headers) return;
+      // Replace only the account headers, whatever casing the driver used;
+      // every other handshake header is preserved.
+      for (const key of Object.keys(event.headers)) {
+        const name = key.toLowerCase();
+        if (name === "authorization" || name === "x-opencode-org-id") delete event.headers[key];
+      }
+      headers.forEach((value, key) => { event.headers[key] = value; });
     }, { providerID: "opencode-go" });
   },
 });
