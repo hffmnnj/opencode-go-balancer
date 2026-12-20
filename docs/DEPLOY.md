@@ -31,6 +31,11 @@ are unmanaged, not assigned an account retroactively. New sessions choose once
 at their first Go HTTP dispatch. Titles and compaction share the same allocation.
 Existing unrelated sessions and non-Go traffic are unaffected.
 
+Append new labels without changing the order of existing labels. A prior
+two-connection build cannot read a persisted cursor of 2 or 3. Before rolling
+back after expansion, plan a compatible state migration; do not delete pins,
+cooldowns or storage merely to make an older build start.
+
 ## Verify
 
 The authenticated read-only RPC is `POST /api/rpc/go-router/status`, with body
@@ -44,11 +49,13 @@ For post-deployment read-back, use authenticated `POST /api/rpc/go-router/capabi
 with body `{"input":{}}` and the normal location query. It returns
 `{"availabilityPolicy":"known-cooldown-fail-closed"}` without resolving a
 credential or inducing a limit. The existing status response is unchanged.
+The separate `POST /api/rpc/go-router/pool` with `{"input":{}}` reports the
+configured `poolSize`, also without credential resolution or pin allocation.
 
 The cursor is not an availability prediction: new sessions skip any account whose
 cooldown is still active. Do not delete saved pins to bypass a cooldown. Existing
 sessions retain their saved caller even when it is limited, and native retry
-decisions and backoff are not accelerated by this plugin. When both accounts have
+decisions and backoff are not accelerated by this plugin. When all accounts have
 known unexpired cooldowns, a new session fails before pinning or resolving a
 credential, with the earliest retry time. Only
 managed HTTP 429 responses update cooldowns; generic failures do not switch
@@ -59,7 +66,7 @@ caller. Updating the plugin does not restore that identity or repair already
 incompatible reasoning; use a fresh session if the existing context fails.
 
 Use supported native agent launches, not manually created or replayed sessions.
-Confirm two new Go sessions use alternating saved connection IDs, and multiple
+Confirm new Go sessions rotate across configured connection IDs, and multiple
 calls in either session retain the same identity. Check that the globally active
 account and main server PID are unchanged. Report native verification gaps
 explicitly; fake-hook tests are not live dispatch evidence.

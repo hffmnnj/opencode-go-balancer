@@ -40,6 +40,10 @@ export default Plugin.define({
           input: { type: "object", properties: {}, additionalProperties: false },
           output: { type: "object", properties: { availabilityPolicy: { type: "string", enum: ["known-cooldown-fail-closed"] } }, required: ["availabilityPolicy"], additionalProperties: false },
         },
+        pool: {
+          input: { type: "object", properties: {}, additionalProperties: false },
+          output: { type: "object", properties: { poolSize: { type: "integer", enum: [router.poolSize] } }, required: ["poolSize"], additionalProperties: false },
+        },
         status: {
           input: { type: "object", properties: { sessionID: { type: "string" } }, additionalProperties: false },
           output: {
@@ -56,6 +60,7 @@ export default Plugin.define({
       events: {},
     }), {
       capabilities: async () => ({ availabilityPolicy: "known-cooldown-fail-closed" }),
+      pool: async () => ({ poolSize: router.poolSize }),
       status: async input => router.status((input as { sessionID?: string }).sessionID),
     });
     await ctx.session.hook("http.request", async event => {
@@ -63,6 +68,10 @@ export default Plugin.define({
       const routed = await router.route(event.sessionID, event.request.url);
       if (!routed) return;
       // Preserve the original one-shot request and cancellation; never rewrite its body.
+      // A key has no org header: remove all headers from the previous caller first.
+      for (const key of ["authorization", "x-api-key", "api-key", "x-goog-api-key", "x-opencode-org-id"]) {
+        event.request.headers.delete(key);
+      }
       routed.headers.forEach((value, key) => event.request.headers.set(key, value));
       requestConnections.set(event.request, routed.connectionID);
     }, { providerID: "opencode-go" });
@@ -83,7 +92,7 @@ export default Plugin.define({
       // every other handshake header is preserved.
       for (const key of Object.keys(event.headers)) {
         const name = key.toLowerCase();
-        if (name === "authorization" || name === "x-opencode-org-id") delete event.headers[key];
+        if (name === "authorization" || name === "x-api-key" || name === "api-key" || name === "x-goog-api-key" || name === "x-opencode-org-id") delete event.headers[key];
       }
       headers.forEach((value, key) => { event.headers[key] = value; });
     }, { providerID: "opencode-go" });

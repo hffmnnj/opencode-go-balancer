@@ -2,9 +2,9 @@
 
 ## Goal
 
-Alternate new Go agent sessions between the two configured saved OAuth or key connections. Keep the selected account sticky across tool continuations, later prompts, plugin reloads and rate limits.
+Rotate new Go agent sessions among two to four configured saved OAuth or key connections. Keep the selected account sticky across tool continuations, later prompts, plugin reloads and rate limits.
 
-When a managed request returns HTTP 429, record the cooldown against the account actually used by that request. Existing sessions keep their pins and native retry behavior. Respect valid `Retry-After` seconds or dates; use 60 seconds when absent or invalid. Keep the later deadline when multiple rejections arrive. If both accounts have known unexpired cooldowns, reject new sessions before allocation or credential resolution, reporting the earliest retry time.
+When a managed request returns HTTP 429, record the cooldown against the account actually used by that request. Existing sessions keep their pins and native retry behavior. Respect valid `Retry-After` seconds or dates; use 60 seconds when absent or invalid. Keep the later deadline when multiple rejections arrive. If all accounts have known unexpired cooldowns, reject new sessions before allocation or credential resolution, reporting the earliest retry time.
 
 ## Not doing
 
@@ -16,13 +16,13 @@ When a managed request returns HTTP 429, record the cooldown against the account
 
 ## Acceptance checks
 
-1. Verify both configured saved connections exist using the running main server, without displaying secrets.
-2. New eligible sessions alternate between the two connections, including concurrent launches.
+1. Verify each configured saved connection exists using the running main server, without displaying secrets.
+2. New eligible sessions rotate among all configured connections, including concurrent launches.
 3. Each session retains its connection across normal requests, reloads and HTTP 429 responses.
 4. Sessions already using Go at activation are not reassigned. Missing or unusable pinned connections fail closed without account switching.
 5. Use OpenCode's credential resolution and refresh lifecycle; never change the globally active account or log credentials.
 6. Typecheck, focused router tests, and one supported live integration check pass. Clearly report any unavailable native verification.
-7. HTTP 429 cooldowns survive router reloads, skip limited accounts for new sessions, honor Retry-After without shortening a later deadline, and reject new allocation when both accounts are cooling. Delayed responses cool the actual request account. Responses remain unconsumed and unchanged. Native retries are not accelerated.
+7. HTTP 429 cooldowns survive router reloads, skip limited accounts for new sessions, honor Retry-After without shortening a later deadline, and reject new allocation when all accounts are cooling. Delayed responses cool the actual request account. Responses remain unconsumed and unchanged. Native retries are not accelerated.
 
 Cooldowns reflect managed HTTP 429s only; streamed or WebSocket usage-limit errors are not attributed by this router, and unknown health is not proof of availability.
 

@@ -363,11 +363,13 @@ test("limits are ignored for sessions without a pin and invalid destinations are
 });
 
 test("connectionLabels is validated and custom labels route by label, not by default name", async () => {
-  for (const bad of [null, "Default", ["A"], ["A", "B", "C"], ["A", 1], ["A", "A"], ["A", ""]]) {
-    assert.throws(() => connectionLabelsFrom(bad), /two distinct nonempty strings/);
+  for (const bad of [null, "Default", ["A"], ["A", "B", "C", "D", "E"], ["A", 1], ["A", "A"], ["A", ""], ["A", , "C"]]) {
+    assert.throws(() => connectionLabelsFrom(bad), /two to four distinct nonempty strings/);
   }
   assert.deepEqual(connectionLabelsFrom(undefined), ["OpenCode Go", "OpenCode Go 2"]);
   assert.deepEqual(connectionLabelsFrom(["OpenCode Go", "OpenCode Go 2"]), ["OpenCode Go", "OpenCode Go 2"]);
+  assert.deepEqual(connectionLabelsFrom(["A", "B", "C"]), ["A", "B", "C"]);
+  assert.deepEqual(connectionLabelsFrom(["A", "B", "C", "D"]), ["A", "B", "C", "D"]);
 
   const f = fixture();
   f.setConnections([
@@ -398,6 +400,66 @@ test("connectionLabels is validated and custom labels route by label, not by def
     { type: "credential", id: "secondary-id", label: "Secondary", method: "oauth" },
   ]);
   await assert.rejects(createConnectionRouter(old.ctx, () => 100).initialize(), /named OpenCode Go/);
+});
+
+test("four configured connections rotate, preserve old pins and fail closed when all cool", async () => {
+  const f = fixture();
+  const labels = ["First", "Second", "Third", "Fourth"];
+  f.setConnections(labels.map((label, i) => ({ type: "credential" as const,
+    id: `id-${i}`, label, method: i < 2 ? "oauth" as const : "key" as const })));
+  const ctx: RouterContext = {
+    ...f.ctx,
+    integration: { ...f.ctx.integration, connection: {
+      ...f.ctx.integration.connection,
+      active: async () => ({ type: "credential", id: "id-0", label: "First", method: "oauth" }),
+      resolve: async c => {
+        if (c.type !== "credential") throw new Error("not saved");
+        f.resolved.push(c.id);
+        if (c.id === "id-2" || c.id === "id-3") return Credential.Key.make({ type: "key", key: `key-${c.id}` });
+        return Credential.OAuth.make({ type: "oauth", methodID: Integration.MethodID.make("device"),
+          access: `token-${c.id}`, refresh: "unused-native-only", expires: 1_000_000_000,
+          metadata: { server: "https://opencode.ai/console", orgID: `workspace-${c.id}` } });
+      },
+    } },
+  };
+  // Existing v1 pins, cursor and cooldown survive the 3→4 configuration.
+  f.values.set("connections/v1", { version: 1, cutoff: 100, activeAtActivation: "id-0", next: 2,
+    pins: { oldpin: "id-0" }, cooldowns: { "id-1": 90 } });
+  let now = 100;
+  const router = createConnectionRouter(ctx, () => now, { connectionLabels: labels });
+  await router.initialize();
+  assert.equal(router.poolSize, 4);
+  const statuses = await Promise.all(["a", "b", "c", "d"].map(id => router.headers(id, destination)));
+  assert.deepEqual(statuses.map(h => h?.get("authorization")),
+    ["Bearer key-id-2", "Bearer key-id-3", "Bearer token-id-0", "Bearer token-id-1"]);
+  assert.equal(statuses[0]?.get("x-opencode-org-id"), null);
+  assert.equal(statuses[1]?.get("x-opencode-org-id"), null);
+  assert.equal((await router.status("oldpin")).connectionID, "id-0");
+  await router.recordLimit("a", destination, "120", "id-2");
+  // Cursor points at cooled id-2; rotate to the healthy fourth account.
+  assert.equal((await router.headers("skip", destination))?.get("authorization"), "Bearer key-id-3");
+  await router.recordLimit("b", destination, "30", "id-3");
+  await router.recordLimit("c", destination, "120", "id-0");
+  await router.recordLimit("d", destination, "120", "id-1");
+  const before = structuredClone(f.values.get("connections/v1"));
+  const resolved = [...f.resolved], writes = f.writes();
+  const failed = await Promise.allSettled([router.headers("e", destination), router.headers("f", destination)]);
+  assert.deepEqual(failed.map(x => x.status), ["rejected", "rejected"]);
+  for (const result of failed) if (result.status === "rejected") assert.equal(result.reason.message,
+    "All Go connections are cooling down; earliest retry at 1970-01-01T00:00:30.100Z");
+  assert.deepEqual(f.values.get("connections/v1"), before);
+  assert.deepEqual(f.resolved, resolved);
+  assert.equal(f.writes(), writes);
+  now = 30_100;
+  assert.equal((await router.headers("e", destination))?.get("authorization"), "Bearer key-id-3");
+});
+
+test("shrinking a configured pool with an out-of-range saved cursor fails closed", async () => {
+  const f = fixture();
+  f.values.set("connections/v1", { version: 1, cutoff: 100, activeAtActivation: "secondary-id",
+    next: 3, pins: {}, cooldowns: {} });
+  await assert.rejects(createConnectionRouter(f.ctx, () => 100).initialize(), /Invalid Go router state/);
+  assert.deepEqual(f.resolved, []);
 });
 
 test("key credentials route with Bearer key headers and no OAuth org header", async () => {

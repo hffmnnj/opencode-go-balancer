@@ -6,7 +6,7 @@
 > including when that caller is rate-limited.
 
 Account-based, session-pinned router for the `opencode-go` provider in OpenCode
-V2. It alternates new Go sessions between two saved Go connections and keeps
+V2. It rotates new Go sessions among two to four saved Go connections and keeps
 each session on its chosen connection across requests, retries, and rate limits.
 It runs inside the existing host through native scoped HTTP hooks and native
 credential resolution: no local gateway, second listener, or copied token store.
@@ -22,7 +22,7 @@ Activation, verification, and rollback:
 
 - OpenCode V2 2.0.32.
 - One single main host process. Do not launch a second host.
-- Two distinct saved OpenCode Go connections for the configured labels, on the
+- Two to four distinct saved OpenCode Go connections for the configured labels, on the
   Go integration named by `integrationID`. Each label must match exactly one
   saved OAuth or key connection.
 - The default labels are `OpenCode Go` and `OpenCode Go 2` in primary/secondary
@@ -46,11 +46,11 @@ name from npm; no absolute checkout path is required.
 
 `enabled` must be `true`; the plugin does nothing otherwise. Optional settings:
 
-- `connectionLabels`: two distinct nonempty strings in primary/secondary order.
+- `connectionLabels`: two to four distinct nonempty strings in allocation order.
   Defaults to `["OpenCode Go", "OpenCode Go 2"]`.
 - `integrationID`: a nonempty integration ID. Defaults to `opencode-go`.
 
-Before enabling, add both Go connections through OpenCode's normal Go sign-in or
+Before enabling, add each Go connection through OpenCode's normal Go sign-in or
 API-key flow on the configured integration. Name them exactly to match
 `connectionLabels`; each label must resolve to one saved connection, or the
 plugin fails closed. The plugin resolves each connection by saved ID through the
@@ -81,13 +81,13 @@ plugin reactivation is not atomic.
 
 ## Routing behavior
 
-- Alternate new Go agent sessions once at first Go HTTP dispatch, skipping a
-  locally cooled connection when the other is healthy. Titles and compaction
+- Rotate new Go agent sessions once at first Go HTTP dispatch, skipping
+  locally cooled connections when another is healthy. Titles and compaction
   share the session's allocation.
 - Keep the selected connection sticky across requests, retries, and rate limits
   while the plugin is active, including when that connection is rate-limited.
   Native provider backoff applies to a rate-limited session.
-- Never redirect an existing session on rate limits. If both connections have
+- Never redirect an existing session on rate limits. If all connections have
   unexpired known cooldowns, reject a new session with the earliest retry time
   before allocating a pin or resolving credentials. Existing sessions keep their
   pins; native retry/backoff remains unchanged.
@@ -109,6 +109,8 @@ plugin reactivation is not atomic.
   survive reloads and replacement of the source-checkout entry with the npm
   package. Plugin storage is stateful; keep the plugin entry and configured
   connection labels stable.
+- Append new labels without reordering existing labels to preserve cursor meaning.
+  A saved cursor outside a shortened pool fails closed; existing pins are not deleted.
 - A process-global queue serializes allocations across location instances.
 - Do not delete plugin storage to bypass a cooldown. Deleting it loses pins,
   the cursor, the cutoff, and cooldown deadlines.
@@ -139,11 +141,11 @@ plugin reactivation is not atomic.
 
 ## Verified current state
 
-- The live host is OpenCode V2 2.0.32.
-- Both configured connections (`OpenCode Go` and `OpenCode Go 2` by default)
-  were verified through authenticated metadata reads without displaying secrets.
-- `OpenCode Go 2` was the globally active account at last verification; the
-  router must not change that.
+- The original host verification used OpenCode V2 2.0.32; check the target
+  host's actual version and connection configuration before deployment.
+- The two original default connections were verified through authenticated
+  metadata reads without displaying secrets. Additional connections must be
+  verified on the target; the router never changes the globally active account.
 - The old gateway service is inactive. Historical gateway source remains in
   `src/gateway.ts` and `src/cli.ts` and is outside the plugin's routing path.
 - The router uses the scoped native `http.request` hook and resolves each
@@ -184,11 +186,14 @@ cooldowns; generic failures do not switch connections. Delayed responses are
 attributed to their actual request connection.
 
 Use supported native agent launches, not manually created or replayed sessions.
-Confirm two new Go sessions use alternating saved connection IDs, repeated calls
+Confirm new Go sessions rotate across the configured saved connection IDs, repeated calls
 retain the same identity, and the globally active connection and main host
 process are unchanged. Report native verification gaps explicitly. See the
 [deployment guide](https://github.com/hffmnnj/opencode-go-balancer/blob/main/docs/DEPLOY.md)
 for the full procedure.
+
+The read-only `POST /api/rpc/go-router/pool` with body `{"input":{}}` reports
+the configured `poolSize` without resolving credentials or allocating a pin.
 
 ## Rollback
 
@@ -204,6 +209,8 @@ version is not automatically restored to its original caller; its old
 caller-bound reasoning may remain unusable. Use a fresh session if the existing
 context fails. See the
 [deployment guide](https://github.com/hffmnnj/opencode-go-balancer/blob/main/docs/DEPLOY.md).
+After expanding beyond two connections, a prior two-connection build cannot
+read cursor values 2 or 3; plan a compatible rollback rather than deleting state.
 
 ## Historical gateway
 
