@@ -5,7 +5,7 @@
 - The plugin runs on an existing OpenCode V2 host (tested against 2.0.32),
   in-process through native scoped HTTP hooks and native
   credential resolution: no gateway, second listener, or copied token store.
-- Two saved OpenCode Go connections can be configured through `connectionLabels`
+- Two to four saved OpenCode Go connections can be configured through `connectionLabels`
   on the configured integration. The globally active connection is never
   changed.
 - Session pins, the round-robin cursor, the activation cutoff, and rate-limit
@@ -13,12 +13,12 @@
 
 ## Implemented behavior
 
-- New eligible sessions alternate between the two saved connections. Each
+- New eligible sessions rotate among the configured saved connections. Each
   session keeps its assigned connection across tool continuations, later
   prompts, compaction, and plugin reloads.
 - An explicit HTTP 429 records a cooldown for the connection that served the
   request; existing sessions retain their pins and native retry behavior.
-- If both connections have unexpired known cooldowns, a new session fails
+- If all connections have unexpired known cooldowns, a new session fails
   before allocation or credential resolution, reporting the earliest retry time.
 - Sessions created at or before the activation cutoff remain unmanaged because
   no historical account identity is inferred. Non-Go traffic is unaffected.
@@ -31,7 +31,7 @@
   continuations, and native status reads from different project directories,
   which returned the same cutoff, cursor, and pin count.
 - No upstream 429 has been deliberately induced. `Retry-After`,
-  both-limited rejection, and reload behavior are covered by focused tests;
+  all-limited rejection, and reload behavior are covered by focused tests;
   native retry limits and backoff remain authoritative.
 
 ## Delivery

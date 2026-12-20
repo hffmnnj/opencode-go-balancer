@@ -11,7 +11,7 @@ type RetryEvent = Extract<HttpEvent, { decision: unknown }>;
 type HandshakeEvent = { sessionID: string; kind: string; agent: string; model: { providerID: string; id: string }; url: string; headers: Record<string, string> };
 type StatusResult = { cutoff: number; nextConnection: string; pinnedSessions: number; connectionID: string | null; cooldowns: Record<string, number> };
 
-async function fixture() {
+async function fixture(secondKey = false) {
   const values = new Map<string, Parameters<RouterContext["storage"]["set"]>[1]>();
   const hooks: string[] = [];
   let request: ((event: RequestEvent) => void | Promise<void>) | undefined;
@@ -20,20 +20,21 @@ async function fixture() {
   let handshake: ((event: HandshakeEvent) => void | Promise<void>) | undefined;
   let status: ((input: { sessionID?: string }) => Promise<unknown>) | undefined;
   let capabilities: (() => Promise<unknown>) | undefined;
+  let pool: (() => Promise<unknown>) | undefined;
   let outputSchema: { properties: Record<string, unknown>; required: string[] } | undefined;
   let resolves = 0;
   const ctx = {
     options: { enabled: true },
-    rpc: { register: async (definition: { methods: { capabilities: { output: typeof outputSchema } } }, handlers: { status: typeof status; capabilities: typeof capabilities }) => { outputSchema = definition.methods.capabilities.output; status = handlers.status; capabilities = handlers.capabilities; } },
+    rpc: { register: async (definition: { methods: { capabilities: { output: typeof outputSchema } } }, handlers: { status: typeof status; capabilities: typeof capabilities; pool: typeof pool }) => { outputSchema = definition.methods.capabilities.output; status = handlers.status; capabilities = handlers.capabilities; pool = handlers.pool; } },
     storage: { get: async (key: string) => values.get(key), set: async (key: string, value: Parameters<RouterContext["storage"]["set"]>[1]) => { values.set(key, value); } },
     integration: {
       get: async () => ({ data: { connections: [
         { type: "credential", id: "d", label: "OpenCode Go", method: "oauth" },
-        { type: "credential", id: "s", label: "OpenCode Go 2", method: "oauth" },
+        { type: "credential", id: "s", label: "OpenCode Go 2", method: secondKey ? "key" : "oauth" },
       ] } }),
       connection: {
         active: async () => ({ type: "credential", id: "s", method: "oauth", label: "OpenCode Go 2" }),
-        resolve: async (c: { id: string }) => { resolves++; return Credential.OAuth.make({ type: "oauth", methodID: Integration.MethodID.make("device"), access: `access-${c.id}`,
+        resolve: async (c: { id: string }) => { resolves++; return secondKey && c.id === "s" ? Credential.Key.make({ type: "key", key: "saved-key" }) : Credential.OAuth.make({ type: "oauth", methodID: Integration.MethodID.make("device"), access: `access-${c.id}`,
           refresh: "native", expires: Date.now() + 3600_000, metadata: { orgID: `org-${c.id}`, server: "https://opencode.ai/console" } }); },
       },
     },
@@ -56,7 +57,8 @@ async function fixture() {
   assert.ok(response);
   assert.ok(status);
   assert.ok(capabilities);
-  return { hooks, call: request, respond: response, retry: async (event: RetryEvent) => { await retry?.(event); }, handshake: async (event: HandshakeEvent) => { await handshake?.(event); }, status, capabilities, outputSchema, resolves: () => resolves };
+  assert.ok(pool);
+  return { hooks, call: request, respond: response, retry: async (event: RetryEvent) => { await retry?.(event); }, handshake: async (event: HandshakeEvent) => { await handshake?.(event); }, status, capabilities, pool, outputSchema, resolves: () => resolves };
 }
 
 function responseEvent(sessionID: string, statusCode: number, retryAfter?: string, providerID = "opencode-go") {
@@ -125,6 +127,7 @@ test("status reports durable pins without resolving credentials or allocating se
   assert.deepEqual(f.outputSchema?.properties.availabilityPolicy, { type: "string", enum: ["known-cooldown-fail-closed"] });
   assert.ok(f.outputSchema?.required.includes("availabilityPolicy"));
   assert.deepEqual(await f.capabilities(), { availabilityPolicy: "known-cooldown-fail-closed" });
+  assert.deepEqual(await f.pool(), { poolSize: 2 });
   const before = await f.status({ sessionID: "one" }) as StatusResult;
   assert.equal(f.resolves(), 0);
   assert.deepEqual(before, { cutoff: before.cutoff, nextConnection: "OpenCode Go", pinnedSessions: 0, connectionID: null, cooldowns: {} });
@@ -136,6 +139,22 @@ test("status reports durable pins without resolving credentials or allocating se
   });
   assert.equal(f.resolves(), 1);
   assert.doesNotMatch(JSON.stringify(after), /access-|org-|refresh/);
+});
+
+test("key connection removes stale account headers from HTTP and WebSocket requests", async () => {
+  const f = await fixture(true);
+  await f.call(event("oauth-first"));
+  const e = event("key-second");
+  for (const name of ["x-api-key", "api-key", "x-goog-api-key"]) e.request.headers.set(name, "stale-secret");
+  await f.call(e);
+  assert.equal(e.request.headers.get("authorization"), "Bearer saved-key");
+  for (const name of ["x-api-key", "api-key", "x-goog-api-key", "x-opencode-org-id"]) assert.equal(e.request.headers.get(name), null);
+  const ws: HandshakeEvent = { sessionID: "key-second", kind: "primary", agent: "build",
+    model: { providerID: "opencode-go", id: "unchanged-model" },
+    url: "wss://opencode.ai/inference/go/openai/v1/responses",
+    headers: { Authorization: "old", "X-Api-Key": "old", "Api-Key": "old", "X-Goog-Api-Key": "old", "X-OpenCode-Org-Id": "old", "x-other": "keep" } };
+  await f.handshake(ws);
+  assert.deepEqual(ws.headers, { authorization: "Bearer saved-key", "x-other": "keep" });
 });
 
 test("routing preserves URL, body, model, cancellation, session affinity and non-account headers", async () => {

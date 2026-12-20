@@ -11,22 +11,21 @@ export interface RouterContext {
 }
 
 export interface RouterOptions {
-  // Saved OpenCode Go connection labels pairing the host's two Go accounts;
-  // hosts may name them differently. Default preserves the original pair.
-  connectionLabels?: [string, string] | unknown;
+  // Ordered saved connection labels. Default preserves the original pair.
+  connectionLabels?: unknown;
   // Integration that owns the Go credentials. Defaults to the Go provider's
   // own integration so key credentials created by /connect are found.
   integrationID?: string | unknown;
 }
 
 // Validates the optional connection-labels configuration; never guesses.
-export function connectionLabelsFrom(option: unknown): [string, string] {
+export function connectionLabelsFrom(option: unknown): string[] {
   if (option === undefined) return ["OpenCode Go", "OpenCode Go 2"];
-  if (Array.isArray(option) && option.length === 2 && option.every(l => typeof l === "string") &&
-      (option[0] as string).trim() && (option[1] as string).trim() && option[0] !== option[1]) {
-    return [option[0] as string, option[1] as string];
+  if (Array.isArray(option) && option.length >= 2 && option.length <= 4 &&
+      Array.from(option).every(l => typeof l === "string" && l.trim()) && new Set(option).size === option.length) {
+    return [...option];
   }
-  throw new Error("connectionLabels must be two distinct nonempty strings");
+  throw new Error("connectionLabels must be two to four distinct nonempty strings");
 }
 
 // Validates the optional integration-id configuration; never guesses.
@@ -51,18 +50,19 @@ type State = {
   version: 1;
   cutoff: number;
   activeAtActivation: string;
-  next: 0 | 1;
+  next: number;
   pins: Record<string, string>;
   cooldowns: Record<string, number>;
 };
 // Safe integers can exceed Date's range; every saved deadline must format as ISO.
 const maximumDateMs = 8_640_000_000_000_000;
-function readState(value: unknown): State {
+function readState(value: unknown, poolSize: number): State {
   if (!value || typeof value !== "object") throw new Error("Invalid Go router state");
   const s = value as Partial<State>;
   if (s.version !== 1 || !Number.isSafeInteger(s.cutoff) || s.cutoff! < 0 ||
       typeof s.activeAtActivation !== "string" || !s.activeAtActivation ||
-      (s.next !== 0 && s.next !== 1) || !s.pins || typeof s.pins !== "object" || Array.isArray(s.pins) ||
+      !Number.isSafeInteger(s.next) || s.next! < 0 || s.next! >= poolSize ||
+      !s.pins || typeof s.pins !== "object" || Array.isArray(s.pins) ||
       Object.values(s.pins).some(id => typeof id !== "string" || !id)) {
     throw new Error("Invalid Go router state");
   }
@@ -120,22 +120,23 @@ export function createConnectionRouter(ctx: RouterContext, now: () => number = D
         if (!Number.isFinite(session.time.created)) throw new Error("Missing session creation time");
         if (session.time.created <= saved.cutoff) return undefined;
       }
-      const pair = await connections();
-      if (pinned && !pair.some(c => c.id === pinned)) throw new Error("Pinned Go connection is missing or renamed");
+      const pool = await connections();
+      if (pinned && !pool.some(c => c.id === pinned)) throw new Error("Pinned Go connection is missing or renamed");
       const t = now();
-      const preferred = pinned ? pair.find(c => c.id === pinned)! : pair[saved.next];
-      const other = pair.find(c => c.id !== preferred.id)!;
-      if (!pinned && (saved.cooldowns[preferred.id] ?? 0) > t && (saved.cooldowns[other.id] ?? 0) > t) {
-        const earliest = Math.min(saved.cooldowns[preferred.id]!, saved.cooldowns[other.id]!);
+      const preferredIndex = pinned ? pool.findIndex(c => c.id === pinned) : saved.next;
+      const preferred = pool[preferredIndex]!;
+      const rotation = pool.map((_, i) => pool[(preferredIndex + i) % pool.length]!);
+      const healthy = rotation.find(c => (saved.cooldowns[c.id] ?? 0) <= t);
+      if (!pinned && !healthy) {
+        const earliest = Math.min(...pool.map(c => saved.cooldowns[c.id]!));
         throw new Error(`All Go connections are cooling down; earliest retry at ${new Date(earliest).toISOString()}`);
       }
       // A session can carry caller-bound reasoning, so only new sessions may
       // select a different connection when the preferred one is cooling.
-      const chosen = pinned || (saved.cooldowns[preferred.id] ?? 0) <= t ? preferred
-        : other;
+      const chosen = pinned ? preferred : healthy!;
       if (!pinned) {
         await ctx.storage.set(stateKey, {
-          ...saved, next: chosen.id === pair[0].id ? 1 : 0,
+          ...saved, next: (pool.indexOf(chosen) + 1) % pool.length,
           pins: { ...saved.pins, [sessionID]: chosen.id },
         });
       }
@@ -155,7 +156,7 @@ export function createConnectionRouter(ctx: RouterContext, now: () => number = D
   }
   async function connections() {
     const integration = await ctx.integration.get({ integrationID });
-    const pair = labels.map(label => {
+    const pool = labels.map(label => {
       const matches = integration.data.connections.filter(c => c.type === "credential" && c.label === label);
       const match = matches[0];
       if (matches.length !== 1 || match.type !== "credential" || (match.method !== "oauth" && match.method !== "key")) {
@@ -163,12 +164,12 @@ export function createConnectionRouter(ctx: RouterContext, now: () => number = D
       }
       return match;
     });
-    if (pair[0].id === pair[1].id) throw new Error("Go connections must be distinct");
-    return pair;
+    if (new Set(pool.map(c => c.id)).size !== pool.length) throw new Error("Go connections must be distinct");
+    return pool;
   }
   async function state(): Promise<State> {
     const saved = await ctx.storage.get(stateKey);
-    if (saved !== undefined) return readState(saved);
+    if (saved !== undefined) return readState(saved, labels.length);
     await connections();
     const active = await ctx.integration.connection.active(integrationID);
     if (active?.type !== "credential" || (active.method !== "oauth" && active.method !== "key")) throw new Error("Expected an active OpenCode Go connection");
@@ -177,12 +178,13 @@ export function createConnectionRouter(ctx: RouterContext, now: () => number = D
     return initial;
   }
   return {
+    poolSize: labels.length,
     initialize: () => exclusive(async () => { await state(); await connections(); }),
     status: (sessionID?: string) => exclusive(async () => {
       const saved = await state();
       return {
         cutoff: saved.cutoff,
-        nextConnection: saved.next === 0 ? labels[0] : labels[1],
+        nextConnection: labels[saved.next]!,
         pinnedSessions: Object.keys(saved.pins).length,
         connectionID: sessionID && Object.hasOwn(saved.pins, sessionID) ? saved.pins[sessionID] : null,
         cooldowns: { ...saved.cooldowns },
