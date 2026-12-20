@@ -15,11 +15,13 @@ function fixture() {
   let failResolve = false;
   let missing = false;
   let failWrite = false;
+  let writes = 0;
   const ctx: RouterContext = {
     storage: {
       get: async key => structuredClone(values.get(key)),
       set: async (key, value) => {
         if (failWrite) throw new Error("disk unavailable");
+        writes++;
         values.set(key, structuredClone(value));
       },
     },
@@ -42,7 +44,7 @@ function fixture() {
     },
     session: { get: async ({ sessionID }) => ({ time: { created: sessionID.startsWith("old") ? 99 : 101 } }) },
   };
-  return { ctx, values, resolved, setConnections: (c: ConnectionInfo[]) => { connections = c; },
+  return { ctx, values, resolved, writes: () => writes, setConnections: (c: ConnectionInfo[]) => { connections = c; },
     failResolve: () => { failResolve = true; }, missing: () => { missing = true; },
     failWrite: () => { failWrite = true; } };
 }
@@ -193,7 +195,7 @@ test("a cooled OpenCode Go 2 is skipped once the cursor points at it", async () 
   assert.deepEqual(savedPins(f).pins, { a: "default-id", b: "secondary-id", c: "default-id", d: "default-id" });
 });
 
-test("both cooled accounts route new sessions to the earliest expiry without changing existing pins", async () => {
+test("all cooled accounts reject concurrent new sessions without allocation or credential resolution", async () => {
   const f = fixture();
   let t = 100;
   const router = createConnectionRouter(f.ctx, () => t);
@@ -203,16 +205,22 @@ test("both cooled accounts route new sessions to the earliest expiry without cha
   await router.recordLimit("a", destination, "120", "default-id");
   await router.recordLimit("b", destination, "300", "secondary-id");
   t = 200;
-  assert.equal((await router.headers("c", destination))?.get("authorization"), "Bearer token-default-id");
+  const before = structuredClone(savedPins(f));
+  const resolved = [...f.resolved];
+  const writes = f.writes();
+  const results = await Promise.allSettled([router.headers("c", destination), router.headers("d", destination)]);
+  for (const result of results) {
+    assert.equal(result.status, "rejected");
+    if (result.status === "rejected") assert.equal(result.reason.message,
+      "All Go connections are cooling down; earliest retry at 1970-01-01T00:02:00.100Z");
+  }
+  assert.deepEqual(savedPins(f), before);
+  assert.deepEqual(f.resolved, resolved);
+  assert.equal(f.writes(), writes);
   assert.equal((await router.headers("b", destination))?.get("authorization"), "Bearer token-secondary-id");
+  t = 120_100;
+  assert.equal((await router.headers("c", destination))?.get("authorization"), "Bearer token-default-id");
   assert.deepEqual(savedPins(f).pins, { a: "default-id", b: "secondary-id", c: "default-id" });
-  t = 100;
-  await router.recordLimit("a", destination, "300", "default-id");
-  assert.equal((await router.headers("a", destination))?.get("authorization"), "Bearer token-default-id");
-  // The allocation cursor points at OpenCode Go 2. A tied, cooled OpenCode Go 2 pin
-  // must remain OpenCode Go 2 too, rather than always preferring OpenCode Go.
-  assert.equal((await router.headers("d", destination))?.get("authorization"), "Bearer token-secondary-id");
-  assert.equal((await router.headers("d", destination))?.get("authorization"), "Bearer token-secondary-id");
 });
 
 test("expired cooldowns restore normal alternation", async () => {

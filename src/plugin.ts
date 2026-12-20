@@ -36,6 +36,10 @@ export default Plugin.define({
     await ctx.rpc.register(Rpc.define({
       id: "go-router",
       methods: {
+        capabilities: {
+          input: { type: "object", properties: {}, additionalProperties: false },
+          output: { type: "object", properties: { availabilityPolicy: { type: "string", enum: ["known-cooldown-fail-closed"] } }, required: ["availabilityPolicy"], additionalProperties: false },
+        },
         status: {
           input: { type: "object", properties: { sessionID: { type: "string" } }, additionalProperties: false },
           output: {
@@ -51,6 +55,7 @@ export default Plugin.define({
       },
       events: {},
     }), {
+      capabilities: async () => ({ availabilityPolicy: "known-cooldown-fail-closed" }),
       status: async input => router.status((input as { sessionID?: string }).sessionID),
     });
     await ctx.session.hook("http.request", async event => {

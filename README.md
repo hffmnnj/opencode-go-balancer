@@ -87,11 +87,10 @@ plugin reactivation is not atomic.
 - Keep the selected connection sticky across requests, retries, and rate limits
   while the plugin is active, including when that connection is rate-limited.
   Native provider backoff applies to a rate-limited session.
-- Never redirect an existing session on rate limits. If both connections are
-  locally limited, a new session chooses the one with the earliest deadline; on
-  equal deadlines the round-robin candidate wins. An existing session keeps its
-  pin. Do not raise a local cooldown exception; genuine upstream limits still
-  use native retry/backoff.
+- Never redirect an existing session on rate limits. If both connections have
+  unexpired known cooldowns, reject a new session with the earliest retry time
+  before allocating a pin or resolving credentials. Existing sessions keep their
+  pins; native retry/backoff remains unchanged.
 - Resolve each pinned connection by saved connection ID through OpenCode's
   native lifecycle, including OAuth refresh and native key credentials. For
   OAuth connections, replace the Bearer and `x-opencode-org-id` headers
