@@ -125,11 +125,14 @@ export function createConnectionRouter(ctx: RouterContext, now: () => number = D
       const t = now();
       const preferred = pinned ? pair.find(c => c.id === pinned)! : pair[saved.next];
       const other = pair.find(c => c.id !== preferred.id)!;
+      if (!pinned && (saved.cooldowns[preferred.id] ?? 0) > t && (saved.cooldowns[other.id] ?? 0) > t) {
+        const earliest = Math.min(saved.cooldowns[preferred.id]!, saved.cooldowns[other.id]!);
+        throw new Error(`All Go connections are cooling down; earliest retry at ${new Date(earliest).toISOString()}`);
+      }
       // A session can carry caller-bound reasoning, so only new sessions may
       // select a different connection when the preferred one is cooling.
       const chosen = pinned || (saved.cooldowns[preferred.id] ?? 0) <= t ? preferred
-        : (saved.cooldowns[other.id] ?? 0) <= t ? other
-        : (saved.cooldowns[other.id] ?? 0) < (saved.cooldowns[preferred.id] ?? 0) ? other : preferred;
+        : other;
       if (!pinned) {
         await ctx.storage.set(stateKey, {
           ...saved, next: chosen.id === pair[0].id ? 1 : 0,

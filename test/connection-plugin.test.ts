@@ -19,9 +19,12 @@ async function fixture() {
   let retry: ((event: RetryEvent) => void | Promise<void>) | undefined;
   let handshake: ((event: HandshakeEvent) => void | Promise<void>) | undefined;
   let status: ((input: { sessionID?: string }) => Promise<unknown>) | undefined;
+  let capabilities: (() => Promise<unknown>) | undefined;
+  let outputSchema: { properties: Record<string, unknown>; required: string[] } | undefined;
+  let resolves = 0;
   const ctx = {
     options: { enabled: true },
-    rpc: { register: async (_definition: unknown, handlers: { status: typeof status }) => { status = handlers.status; } },
+    rpc: { register: async (definition: { methods: { capabilities: { output: typeof outputSchema } } }, handlers: { status: typeof status; capabilities: typeof capabilities }) => { outputSchema = definition.methods.capabilities.output; status = handlers.status; capabilities = handlers.capabilities; } },
     storage: { get: async (key: string) => values.get(key), set: async (key: string, value: Parameters<RouterContext["storage"]["set"]>[1]) => { values.set(key, value); } },
     integration: {
       get: async () => ({ data: { connections: [
@@ -30,8 +33,8 @@ async function fixture() {
       ] } }),
       connection: {
         active: async () => ({ type: "credential", id: "s", method: "oauth", label: "OpenCode Go 2" }),
-        resolve: async (c: { id: string }) => Credential.OAuth.make({ type: "oauth", methodID: Integration.MethodID.make("device"), access: `access-${c.id}`,
-          refresh: "native", expires: Date.now() + 3600_000, metadata: { orgID: `org-${c.id}`, server: "https://opencode.ai/console" } }),
+        resolve: async (c: { id: string }) => { resolves++; return Credential.OAuth.make({ type: "oauth", methodID: Integration.MethodID.make("device"), access: `access-${c.id}`,
+          refresh: "native", expires: Date.now() + 3600_000, metadata: { orgID: `org-${c.id}`, server: "https://opencode.ai/console" } }); },
       },
     },
     credential: { activate: async () => { throw new Error("Global activation is forbidden"); } },
@@ -52,7 +55,8 @@ async function fixture() {
   assert.ok(request);
   assert.ok(response);
   assert.ok(status);
-  return { hooks, call: request, respond: response, retry: async (event: RetryEvent) => { await retry?.(event); }, handshake: async (event: HandshakeEvent) => { await handshake?.(event); }, status };
+  assert.ok(capabilities);
+  return { hooks, call: request, respond: response, retry: async (event: RetryEvent) => { await retry?.(event); }, handshake: async (event: HandshakeEvent) => { await handshake?.(event); }, status, capabilities, outputSchema, resolves: () => resolves };
 }
 
 function responseEvent(sessionID: string, statusCode: number, retryAfter?: string, providerID = "opencode-go") {
@@ -118,7 +122,11 @@ test("auxiliary-first, primary, continuation, title and compaction share one pin
 
 test("status reports durable pins without resolving credentials or allocating sessions", async () => {
   const f = await fixture();
+  assert.deepEqual(f.outputSchema?.properties.availabilityPolicy, { type: "string", enum: ["known-cooldown-fail-closed"] });
+  assert.ok(f.outputSchema?.required.includes("availabilityPolicy"));
+  assert.deepEqual(await f.capabilities(), { availabilityPolicy: "known-cooldown-fail-closed" });
   const before = await f.status({ sessionID: "one" }) as StatusResult;
+  assert.equal(f.resolves(), 0);
   assert.deepEqual(before, { cutoff: before.cutoff, nextConnection: "OpenCode Go", pinnedSessions: 0, connectionID: null, cooldowns: {} });
   await f.call(event("one"));
   const after = await f.status({ sessionID: "one" }) as StatusResult;
@@ -126,6 +134,7 @@ test("status reports durable pins without resolving credentials or allocating se
   assert.deepEqual(await f.status({ sessionID: "unknown" }), {
     cutoff: before.cutoff, nextConnection: "OpenCode Go 2", pinnedSessions: 1, connectionID: null, cooldowns: {},
   });
+  assert.equal(f.resolves(), 1);
   assert.doesNotMatch(JSON.stringify(after), /access-|org-|refresh/);
 });
 

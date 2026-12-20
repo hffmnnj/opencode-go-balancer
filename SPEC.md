@@ -9,15 +9,13 @@ two-API-key gateway specification that previously lived here.
 ## Key behavioral contract
 
 - Alternate new Go agent sessions once at first launch between the two
-  already-connected saved OAuth accounts named `Default` and `Secondary`.
-  Both belong to integration `opencode` and back provider `opencode-go`.
-- Keep the selected account sticky across normal requests and reloads. On a
-  managed rate limit, redirect the next request or native retry to the healthy
-  other account, persist that selection, and do not switch back after expiry.
+  configured saved OAuth or key connections. The default labels are
+  `OpenCode Go` and `OpenCode Go 2` on integration `opencode-go`.
+- Keep the selected account sticky across requests, reloads and rate limits.
 - Never globally activate accounts and never change the globally active
   account. Sessions already running at activation are not switched.
-- Do not raise local cooldown exceptions, even when both accounts are locally
-  limited: select the earliest-expiring account and retain native backoff.
+- Reject new sessions when both accounts have known unexpired cooldowns, with
+  the earliest retry time; retain existing pins and native backoff.
   Missing or unusable saved connections and unsafe destinations still fail closed.
 - Use native credential resolution and refresh. No copied tokens and no
   API-key files.

@@ -16,13 +16,10 @@
 - New eligible sessions alternate between the two saved connections. Each
   session keeps its assigned connection across tool continuations, later
   prompts, compaction, and plugin reloads.
-- An explicit HTTP 429 supersedes strict pinning: the session and its native
-  retries move to the healthy other connection, the new pin persists, and
-  delayed responses are attributed to the connection that actually served the
-  request.
-- If both connections are locally limited, a new session selects the
-  earliest-expiring connection without raising a local cooldown exception.
-  Genuine upstream rejection still uses native backoff.
+- An explicit HTTP 429 records a cooldown for the connection that served the
+  request; existing sessions retain their pins and native retry behavior.
+- If both connections have unexpired known cooldowns, a new session fails
+  before allocation or credential resolution, reporting the earliest retry time.
 - Sessions created at or before the activation cutoff remain unmanaged because
   no historical account identity is inferred. Non-Go traffic is unaffected.
 
@@ -33,8 +30,8 @@
 - Live checks covered alternating pins across new sessions, tool
   continuations, and native status reads from different project directories,
   which returned the same cutoff, cursor, and pin count.
-- No upstream 429 has been deliberately induced. Redirect, `Retry-After`,
-  both-limited selection, and reload behavior are covered by focused tests;
+- No upstream 429 has been deliberately induced. `Retry-After`,
+  both-limited rejection, and reload behavior are covered by focused tests;
   native retry limits and backoff remain authoritative.
 
 ## Delivery

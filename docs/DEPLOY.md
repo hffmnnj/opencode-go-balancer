@@ -40,12 +40,17 @@ credential-ID cooldown deadlines in milliseconds, and requested session's
 connection ID (or null). It never resolves or returns tokens
 and never allocates a new session pin.
 
+For post-deployment read-back, use authenticated `POST /api/rpc/go-router/capabilities`
+with body `{"input":{}}` and the normal location query. It returns
+`{"availabilityPolicy":"known-cooldown-fail-closed"}` without resolving a
+credential or inducing a limit. The existing status response is unchanged.
+
 The cursor is not an availability prediction: new sessions skip any account whose
 cooldown is still active. Do not delete saved pins to bypass a cooldown. Existing
 sessions retain their saved caller even when it is limited, and native retry
-decisions and backoff are not accelerated by this plugin. When both accounts are
-locally limited, a new session selects the earliest-expiring account without a
-local cooldown exception; upstream rejection still requires native backoff. Only
+decisions and backoff are not accelerated by this plugin. When both accounts have
+known unexpired cooldowns, a new session fails before pinning or resolving a
+credential, with the earliest retry time. Only
 managed HTTP 429 responses update cooldowns; generic failures do not switch
 accounts. Delayed responses are attributed to their actual request account.
 
